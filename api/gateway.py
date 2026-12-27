@@ -9,7 +9,7 @@ from starlette.responses import JSONResponse
 
 from server.app import HEADERS, create_app
 from server.core import LOG, Settings
-from server.postgres import Postgres
+from server.turso import database
 from server.providers import R2, Resend
 from server.security import Keys, decode
 
@@ -26,7 +26,7 @@ def runtime():
     if admin:
         decode(admin, 32)
     config = Settings(
-        database=Postgres(env["DATABASE_URL"]),
+        database=database(env),
         origin=env["SITE_ORIGIN"],
         keys=Keys(*(decode(env[k], 32) for k in ("MASTER_KEY", "SIGNING_SEED", "FIELD_KEY"))),
         minimum=int(env.get("MIN_BUILD", "1")), admin=admin,
