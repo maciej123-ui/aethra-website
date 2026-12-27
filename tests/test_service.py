@@ -285,3 +285,23 @@ class ServiceTest(unittest.TestCase):
             self.assertEqual(new.open("totp:"+uid, after[1]), self.keys.open("totp:"+uid, totp))
             with self.assertRaises(InvalidTag):
                 self.keys.open("email:"+uid, after[0])
+
+    def test_premium_redirect_requires_fresh_proof(self):
+        from unittest.mock import Mock
+        from starlette.responses import RedirectResponse
+        self.setup_license()
+        storage = Mock()
+        self.server.storage = storage
+        storage.download.return_value = RedirectResponse("https://storage.example/file", status_code=303)
+        token = self.api("lease", **self.lease_args(self.pair))
+        bad = self.premium_args(token)
+        bad["signature"] = encode(os.urandom(64))
+        self.api("premium", 403, **bad)
+        storage.download.assert_not_called()
+        args = self.premium_args(token)
+        response = self.client.post("/api/client/premium", json=args, follow_redirects=False)
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("no-store", response.headers["cache-control"])
+        storage.download.assert_called_once_with("premium.zip", 30)
+        self.api("premium", 403, **args)
+        storage.download.assert_called_once()

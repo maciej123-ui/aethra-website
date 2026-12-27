@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import secrets
+from threading import Lock
 
 from cryptography.exceptions import InvalidKey
 from cryptography.hazmat.primitives import hashes
@@ -29,14 +30,21 @@ def random_id():
     return secrets.token_urlsafe(32)
 
 
+# Multiple concurrent Argon2 calls can stall the OpenSSL worker pool. Limit
+# memory usage to one 64 MiB job per process, including cold-start dummy hashes.
+_argon_lock = Lock()
+
+
 def password_hash(password):
-    return Argon2id(salt=secrets.token_bytes(16), length=32, iterations=3,
-                    lanes=4, memory_cost=65536).derive_phc_encoded(password.encode())
+    with _argon_lock:
+        return Argon2id(salt=secrets.token_bytes(16), length=32, iterations=3,
+                        lanes=4, memory_cost=65536).derive_phc_encoded(password.encode())
 
 
 def verify_password(password, encoded):
     try:
-        Argon2id.verify_phc_encoded(password.encode(), encoded)
+        with _argon_lock:
+            Argon2id.verify_phc_encoded(password.encode(), encoded)
         return True
     except InvalidKey:
         return False

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Use a private, temporary PostgreSQL cluster on a loopback port for CI.
-set -eux
+set -eu
 export PATH="$(pg_config --bindir):$PATH"
 temp=$(mktemp -d)
 export AETHRA_TEST_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')

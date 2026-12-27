@@ -16,7 +16,7 @@ function auth(form = 'login', heading = 'Sign in') {
     el(id).hidden = form !== id
   }
   el('licenses').replaceChildren()
-  el('address').textContent = el('secret').textContent = ''
+  el('address').textContent = el('uid').textContent = el('secret').textContent = ''
   el('confirm').hidden = true
   el('enroll').hidden = false
   for (const f of el('dashboard').querySelectorAll('form')) f.reset()
@@ -114,6 +114,7 @@ async function dashboard() {
   el('auth').hidden = el('back').hidden = true
   el('dashboard').hidden = el('leave').hidden = false
   el('address').textContent = user.email
+  el('uid').textContent = user.uid
   el('factors').textContent = 'Authenticator ' + (user.totp ? 'enabled' : 'off') + ' · Passkeys ' + user.passkeys
   el('addTotp').hidden = user.totp
   el('admin').hidden = !user.admin

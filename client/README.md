@@ -10,6 +10,10 @@ Compile the three Java files into the launcher or Fabric project under package `
 4. Call `start(fullPairingCode)` once from a worker thread. Use `start("")` on later launches. Discard the pairing code. The run ID and signed lease stay in memory. Keep the instance alive while the game runs, guard features with `active()` and close on shutdown. If access lapses, disable premium controls and require a successful renewal.
 5. Call `premium()` to retrieve the authorized content bundle. Provision a private `premium.zip` in the release directory. Never expose that directory through a second static server. Treat downloaded content as data and do not execute it. The launcher must still wire real game features to protected server operations.
 
+## Hosted downloads
+
+On Vercel, set the origin to the exact HTTPS site named in `SITE_ORIGIN`. The server validates premium access before returning a 303 to a short-lived Cloudflare R2 URL. Rebuild the library with this revision to support that flow. The launcher must also handle a single HTTPS GET redirect for `/manifest` and `/client.jar` to the expected R2 bucket, keeping cookies and credentials on the original origin. Never log signed URLs. The same signature, certificate and rollback checks apply regardless of the download source.
+
 ## Release pipeline
 
 Use [proguard.pro](proguard.pro) as a starting configuration after Fabric remapping. Supply the actual classpath, entry points, reflection and mixin keep rules, then smoke-test the obfuscated mod in Minecraft. Keep the mapping private. No production mod was included to obfuscate or test.
