@@ -1,5 +1,8 @@
 """One HTTPS origin for the existing preview, account page and client API."""
+import ipaddress
 import json
+import secrets
+import time
 import logging
 import os
 import smtplib
@@ -10,7 +13,6 @@ from urllib.parse import urlsplit
 
 import uvicorn
 from starlette.applications import Starlette
-from starlette.background import BackgroundTask
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -65,21 +67,31 @@ def send_mail(address, kind, code):
 
 
 def dispatch(service, ip, cookies, action, data):
-    with service.transaction(cookies) as c:
-        c.limit("api", ip, 120, 60)
-        if action in (accounts.login, accounts.set_password, accounts.enroll):
-            c.limit("password", ip, 20, 300)
-        if action == accounts.send_code:
-            c.limit("mail-ip", ip, 12, 900)
-        c.cleanup()
-        result = action(c, data)
-        response = result if isinstance(result, Response) else JSONResponse(result)
-        if c.mail:
-            response.background = BackgroundTask(service.mailer, *c.mail)
-        return response
+    for attempt in range(5):
+        try:
+            with service.transaction(cookies) as c:
+                c.limit("api", ip, 120, 60)
+                if action in (accounts.login, accounts.set_password, accounts.enroll):
+                    c.limit("password", ip, 20, 300)
+                if action == accounts.send_code:
+                    c.limit("mail-ip", ip, 12, 900)
+                # All reads enforce expiration independently of garbage collection.
+                if not service.postgres or secrets.randbelow(64) == 0:
+                    c.cleanup()
+                result = action(c, data)
+                response = result if isinstance(result, Response) else JSONResponse(result)
+            break
+        except Exception as exc:
+            if not service.postgres or attempt == 4 or not service.config.database.retryable(exc):
+                raise
+            time.sleep((10 + secrets.randbelow(30)) * 2**attempt / 1000)
+    # Commit once before sending. A function may freeze after its HTTP response.
+    if c.mail:
+        service.mailer(*c.mail)
+    return response
 
 
-def create_app(settings, mailer=send_mail, **kwargs):
+def create_app(settings, mailer=send_mail, *, vercel=False, **kwargs):
     service = Service(settings, mailer, **kwargs)
     host = urlsplit(settings.origin).netloc
 
@@ -104,10 +116,24 @@ def create_app(settings, mailer=send_mail, **kwargs):
             raise Denied(400, "Invalid JSON")
         require(isinstance(data, dict), 400)
         ip = request.client.host if request.client else "unknown"
+        if vercel:
+            # Trust these headers only in the Vercel entry point, never on a VPS.
+            forwarded = (request.headers.getlist("x-vercel-forwarded-for")
+                         or request.headers.getlist("x-forwarded-for"))
+            require(len(forwarded) == 1, 400)
+            try:
+                ip = str(ipaddress.ip_address(forwarded[0].strip()))
+            except ValueError:
+                raise Denied(400, "Invalid client address")
         return await run_in_threadpool(dispatch, service, ip, request.cookies if web else {}, action, data)
 
     def page(request):
         name = request.path_params.get("name", "")
+        if name in ("manifest", "client.jar") and service.storage:
+            return service.storage.download(name)
+        if vercel:
+            # The CDN serves only the allowlisted files built into public/.
+            return Response(status_code=404)
         if name in ("", "index.html"):
             html = (ROOT.parent / "index.html").read_text()
             return HTMLResponse(html.replace('<div><b data-ru="Навигация">Explore</b>',
@@ -130,7 +156,10 @@ def create_app(settings, mailer=send_mail, **kwargs):
 
     async def secure(request, call_next):
         try:
-            require(request.url.scheme == "https" and request.headers.getlist("host") == [host], 400)
+            https = request.url.scheme == "https"
+            if vercel:
+                https = request.headers.getlist("x-forwarded-proto") == ["https"]
+            require(https and request.headers.getlist("host") == [host], 400)
             response = await call_next(request)
         except Denied as exc:
             response = JSONResponse({"error": exc.message}, status_code=exc.status)

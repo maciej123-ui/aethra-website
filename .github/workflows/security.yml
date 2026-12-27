@@ -2,7 +2,7 @@ name: Licensing security
 on:
   pull_request:
   push:
-    branches: [main, feature/license-security]
+    branches: [main, feature/license-security, feature/vercel]
   schedule:
     - cron: '15 6 * * 1'
 permissions:
@@ -27,6 +27,8 @@ jobs:
           node-version: '24'
       - run: python -m pip install -r requirements-test.txt
       - run: python -m unittest discover -s tests -v
+      - run: timeout -k 10 90 sh tests/postgres.sh
+      - run: python deploy/build_static.py
       - run: npm install --ignore-scripts --no-save playwright@1.62.1
       - run: node_modules/.bin/playwright install --with-deps chromium
       - run: python -m tests.integration --browser
@@ -42,3 +44,19 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install pip-audit
       - run: python -m pip_audit -r requirements-test.txt
+  vercel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - run: npm install --global vercel@69.2.0
+      - run: python deploy/build_static.py
+      - run: sh tests/vercel-smoke.sh

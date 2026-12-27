@@ -132,7 +132,9 @@ def lease(c, data):
         raise Denied(409, "Client session limit reached")
     until = min(c.now+300, row["expires"] or c.now+300)
     token = c.keys.sign(f"lease1.{lid}.{public}.{run}.{build}.{c.now}.{until}.{challenge_id}")
-    c.db.execute("INSERT OR REPLACE INTO leases VALUES(?,?,?,?,?)",
+    c.db.execute("""INSERT INTO leases VALUES(?,?,?,?,?)
+                    ON CONFLICT(lid,run) DO UPDATE SET expires=excluded.expires,
+                    build=excluded.build, token_hash=excluded.token_hash""",
                  (lid, run, until, build, c.token_hash(token)))
     return PlainTextResponse(token)
 
@@ -151,6 +153,8 @@ def premium(c, data):
     current = c.one("SELECT * FROM leases WHERE lid=? AND run=? AND expires>?", lid, run, c.now)
     require(current and hmac.compare_digest(current["token_hash"], c.token_hash(token)))
     proof(c, data, f"premium1.{token}.{challenge_id}", public)
+    if c.service.storage:
+        return c.service.storage.download("premium.zip", min(30, int(end) - c.now))
     folder = c.config.releases
     require(folder and (folder / "premium.zip").is_file(), 503, "Premium content unavailable")
     return FileResponse(folder / "premium.zip", media_type="application/zip")

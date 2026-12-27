@@ -1,4 +1,6 @@
-# Service deployment and security operations
+# Standalone service deployment and security operations
+
+For Vercel, use the [hosted deployment guide](VERCEL.md). This page describes the separate SQLite and Uvicorn configuration.
 
 ## First start
 

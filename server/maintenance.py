@@ -3,7 +3,7 @@ import argparse
 import os
 import secrets
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -52,19 +52,33 @@ def rotate(db, keys, new_keys):
         db.execute("DELETE FROM leases")
 
 
+@contextmanager
+def maintenance_db(path, postgres):
+    if postgres:
+        from .postgres import Postgres
+        with Postgres(os.environ["DATABASE_URL"]).connect() as db:
+            yield db
+    else:
+        with closing(sqlite3.connect(path.as_uri()+"?mode=rw", uri=True)) as db:
+            yield db
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
     parser.add_argument("task", choices=("backup", "restore", "rotate-fields", "audit", "admins"))
     parser.add_argument("snapshot", nargs="?", type=Path)
     args = parser.parse_args()
-    path = Path(os.environ["DB_PATH"]).resolve()
+    postgres = bool(os.environ.get("DATABASE_URL"))
+    if postgres and args.task not in ("audit", "admins"):
+        parser.error("Use your provider's PostgreSQL backup and maintenance procedures")
+    path = None if postgres else Path(os.environ["DB_PATH"]).resolve()
     if args.task in ("backup", "restore") and not args.snapshot:
         parser.error("Provide a snapshot path")
     if args.task == "restore":
         restore(args.snapshot, path, decode(os.environ["BACKUP_KEY"], 32))
         return
-    with closing(sqlite3.connect(path.as_uri()+"?mode=rw", uri=True)) as db:
+    with maintenance_db(path, postgres) as db:
         if args.task == "backup":
             backup(db, args.snapshot, decode(os.environ["BACKUP_KEY"], 32))
             return

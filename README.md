@@ -1,8 +1,10 @@
 # Aethra licensing
 
-The original static pages still work as a pricing preview. Running the Python service adds an **Account** link in the footer and serves the account page at `/account`. Checkout remains disabled. An administrator issues license keys manually.
+## Deploy to Vercel
 
-The service is a single-host implementation for review and staging. The Java 21 code is an integration library. This repository does not contain the Fabric mod, a real client release, payment processing, or a production environment.
+Follow the **[Vercel setup guide](deploy/VERCEL.md)** to connect PostgreSQL, Resend, and optional private R2 downloads. The Vercel build deploys the original website, adds an Account link in the footer, and routes the existing API to a Python function. The account API stays closed until configured.
+
+The standalone HTTPS server and local tests still support SQLite. Checkout remains disabled. An administrator issues license keys manually. The Java 21 code is an integration library. This repository does not contain the Fabric mod, a real client release, payment processing, or production secrets.
 
 ## Verify locally
 
@@ -15,6 +17,8 @@ python -m pip install -r requirements-test.txt
 python -m unittest discover -s tests -v
 python -m tests.integration
 ```
+
+On Linux with PostgreSQL 15+ server tools installed, run `sh tests/postgres.sh` as a non-root user to run the hosted database tests in a temporary loopback cluster. Run `python deploy/build_static.py` to generate the public assets.
 
 The integration test generates temporary TLS, signing and device keys, signs a test JAR, runs a loopback HTTPS service and invokes Java against it. It never uses the production database, mail service or release credentials.
 
@@ -34,7 +38,7 @@ python -m tests.integration --browser
 4. The client proves possession of an Ed25519 device key with a fresh challenge. The server validates binding, build, capacity, expiration and revocation. It signs a lease valid for at most 300 seconds. A new process uses a new session slot. The default limit is one, so a restart may need to wait up to five minutes for an old slot to expire.
 5. The Java library renews after 240 seconds to leave a minute for clock and network delays. A failed renewal clears its local lease. Premium downloads require a fresh signature and a current server-side lease. Revocation blocks new server requests immediately. Local checks can lag until renewal or expiry.
 
-See [deployment and security operations](deploy/README.md) and [Java integration and release signing](client/README.md). Security decisions must remain on the server. A modified client can misreport its build or hardware ID, and content already downloaded cannot be recalled.
+See [standalone deployment and security operations](deploy/README.md) and [Java integration and release signing](client/README.md). Security decisions must remain on the server. A modified client can misreport its build or hardware ID, and content already downloaded cannot be recalled.
 
 ## Security references
 

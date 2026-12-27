@@ -13,3 +13,7 @@ __pycache__/
 build/
 node_modules/
 /tmp*/
+
+/.vercel/
+/public/
+/aethra_local.py
