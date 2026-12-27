@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from fido2.server import Fido2Server, reject_cross_origin
 from fido2.webauthn import PublicKeyCredentialRpEntity
 
+from .postgres import Postgres
 from .security import Keys, audit_tag, password_hash, random_id, verify_audit
 
 ROOT = Path(__file__).resolve().parent
@@ -47,7 +48,7 @@ def email(data):
 
 @dataclass(frozen=True)
 class Settings:
-    database: Path
+    database: Path | Postgres
     origin: str
     keys: Keys
     minimum: int
@@ -65,7 +66,8 @@ class Settings:
 
 
 class Service:
-    def __init__(self, settings, mailer, clock=time.time):
+    def __init__(self, settings, mailer, clock=time.time, storage=None):
+        self.storage = storage
         self.config, self.keys, self.mailer, self.clock = settings, settings.keys, mailer, clock
         self.dummy = password_hash(random_id())
         self.fido = Fido2Server(
@@ -73,11 +75,17 @@ class Service:
             verify_origin=lambda origin: origin == settings.origin,
             verify_top_origin=reject_cross_origin, timeout=120000,
         )
+        self.postgres = isinstance(settings.database, Postgres)
+        if self.postgres:
+            # Provision separately. The runtime role has no DDL privileges.
+            return
         with closing(self.connect()) as db:
             db.executescript((ROOT / "schema.sql").read_text())
             verify_audit(db, self.keys)
 
     def connect(self):
+        if self.postgres:
+            return self.config.database.connect()
         db = sqlite3.connect(self.config.database, timeout=5)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
@@ -85,9 +93,10 @@ class Service:
 
     @contextmanager
     def transaction(self, cookies):
-        # Serialize check-and-consume, even across simultaneous requests.
+        # PostgreSQL uses SERIALIZABLE with bounded retries in dispatch.
         with closing(self.connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
+            if not self.postgres:
+                db.execute("BEGIN IMMEDIATE")
             ctx = Context(self, db, int(self.clock()), cookies)
             try:
                 yield ctx
@@ -95,7 +104,11 @@ class Service:
                 # A rejected proof must still burn its nonce. Reuse detection
                 # must commit the revocation before returning a denial.
                 db.commit()
+                for level, event in ctx.events:
+                    LOG.log(level, event)
                 raise
+        for level, event in ctx.events:
+            LOG.log(level, event)
 
 
 class Context:
@@ -103,6 +116,7 @@ class Context:
         self.service, self.db, self.now, self.cookies = service, db, now, cookies
         self.config, self.keys = service.config, service.keys
         self.mail = None
+        self.events = []
 
     def one(self, sql, *args):
         return self.db.execute(sql, args).fetchone()
@@ -113,23 +127,22 @@ class Context:
         values = (ordinal, self.now, event, subject, target)
         tag = audit_tag(self.keys, previous, *values)
         self.db.execute("INSERT INTO audit VALUES(?,?,?,?,?,?)", (*values, tag))
-        LOG.log(logging.WARNING if alert else logging.INFO, json.dumps({
+        self.events.append((logging.WARNING if alert else logging.INFO, json.dumps({
             "event": event, "subject": subject, "target": target, "at": self.now,
             "ordinal": ordinal, "tag": tag, "alert": alert,
-        }))
+        })))
 
     def limit(self, name, value, maximum, seconds):
         bucket = self.keys.digest("limit", name + "/" + value)
-        row = self.one("SELECT * FROM limits WHERE bucket=?", bucket)
-        if not row or row["until"] <= self.now:
-            self.db.execute("INSERT OR REPLACE INTO limits VALUES(?,1,?)", (bucket, self.now+seconds))
-        elif row["count"] >= maximum:
-            if row["count"] == maximum:
+        row = self.one("""INSERT INTO limits(bucket,count,until) VALUES(?,1,?)
+                          ON CONFLICT(bucket) DO UPDATE SET
+                          count=CASE WHEN limits.until<=? THEN 1 ELSE limits.count+1 END,
+                          until=CASE WHEN limits.until<=? THEN excluded.until ELSE limits.until END
+                          RETURNING count""", bucket, self.now+seconds, self.now, self.now)
+        if row[0] > maximum:
+            if row[0] == maximum+1:
                 self.audit("rate_limited", bucket, name, alert=True)
-                self.db.execute("UPDATE limits SET count=count+1 WHERE bucket=?", (bucket,))
             raise Denied(429, "Too many attempts. Try again later.")
-        else:
-            self.db.execute("UPDATE limits SET count=count+1 WHERE bucket=?", (bucket,))
 
     def token_hash(self, raw):
         return self.keys.digest("token", raw)

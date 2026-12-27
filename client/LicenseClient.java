@@ -90,6 +90,24 @@ public final class LicenseClient implements AutoCloseable {
             .timeout(Duration.ofSeconds(20)).header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(body)).build();
         var result = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
+        if (action.equals("premium") && result.statusCode() == 303) {
+            // Never forward the license proof, POST body or cookies to object storage.
+            URI target;
+            try {
+                target = URI.create(result.headers().firstValue("location").orElseThrow());
+            } catch (RuntimeException invalid) {
+                throw new IOException("Malformed storage redirect");
+            }
+            if (!"https".equals(target.getScheme()) || target.getHost() == null
+                    || !target.getHost().matches("[0-9a-f]{32}[.]r2[.]cloudflarestorage[.]com")
+                    || target.getUserInfo() != null || target.getPort() != -1 || target.getFragment() != null
+                    || !target.getRawPath().matches("/[a-z0-9-]{3,63}/premium[.]zip")
+                    || target.getRawQuery() == null) {
+                throw new IOException("Unexpected storage redirect");
+            }
+            var get = HttpRequest.newBuilder(target).timeout(Duration.ofSeconds(60)).GET().build();
+            result = http.send(get, HttpResponse.BodyHandlers.ofByteArray());
+        }
         if (result.statusCode() != 200) throw new IOException("License service HTTP " + result.statusCode());
         return result.body();
     }
