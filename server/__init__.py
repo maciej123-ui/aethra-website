@@ -1,0 +1,1 @@
+"""Aethra licensing service."""

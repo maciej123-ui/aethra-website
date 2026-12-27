@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.venv/
+.env*
+*.key
+*.pem
+*.p12
+*.jks
+*.sqlite*
+*.db*
+*.jar
+*.class
+build/
+node_modules/
+/tmp*/

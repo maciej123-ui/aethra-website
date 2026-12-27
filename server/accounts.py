@@ -1,0 +1,209 @@
+import base64
+import secrets
+
+from cryptography.exceptions import InvalidSignature
+from fido2.webauthn import (
+    AttestedCredentialData, AuthenticationResponse, PublicKeyCredentialUserEntity,
+    ResidentKeyRequirement, UserVerificationRequirement,
+)
+from starlette.responses import JSONResponse
+
+from .core import ACCESS, REFRESH, Denied, email, field, require
+from .security import check_totp, decode, password_hash, random_id, verify_password
+
+UV = UserVerificationRequirement.REQUIRED
+
+
+def send_code(c, data):
+    address = email(data)
+    kind = field(data, "purpose", "register|recover")
+    index = c.keys.digest("email", address)
+    c.limit("mail", index, 3, 900)
+    user = c.one("SELECT uid FROM users WHERE email_hash=?", index)
+    if (kind == "register") == (user is None):
+        subject = user["uid"] if user else index
+        code = c.ticket(kind, subject, address, 900)
+        c.mail = (address, kind, code)
+        c.audit("mail_requested", subject, kind)
+    return {"ok": True}
+
+
+def set_password(c, data):
+    kind = field(data, "purpose", "register|recover")
+    password = field(data, "password", r"[^\x00-\x1f]{12,256}")
+    subject, address = c.consume(kind, field(data, "code"))
+    index = c.keys.digest("email", address)
+    if kind == "register":
+        require(not c.one("SELECT 1 FROM users WHERE email_hash=?", index))
+        uid = random_id()
+        c.db.execute("INSERT INTO users(uid,email_hash,email,password) VALUES(?,?,?,?)",
+                     (uid, index, c.keys.seal("email:"+uid, address.encode()), password_hash(password)))
+    else:
+        uid = subject
+        c.db.execute("UPDATE users SET password=? WHERE uid=?", (password_hash(password), uid))
+        c.revoke_user(uid)
+        c.db.execute("UPDATE licenses SET paused=1 WHERE uid=?", (uid,))
+    c.db.execute("DELETE FROM tickets WHERE subject=? AND purpose=?", (subject, kind))
+    c.audit(kind, uid, alert=kind == "recover")
+    return {"ok": True}
+
+
+def issue_session(c, uid, mfa, previous=None):
+    admin = uid == c.config.admin
+    require(not admin or mfa, 403, "Admin MFA required")
+    access, refresh = random_id(), random_id()
+    if previous:
+        sid, expires = previous["sid"], previous["expires"]
+        c.db.execute("UPDATE refresh SET used=1 WHERE digest=?", (c.token_hash(c.cookies[REFRESH]),))
+        c.db.execute("UPDATE sessions SET access=?, access_until=? WHERE sid=?",
+                     (c.token_hash(access), c.now+300, sid))
+    else:
+        sid = random_id()
+        expires = c.now + (3600 if admin else 30*86400)
+        c.db.execute("INSERT INTO sessions VALUES(?,?,?,?,?,?,?,?)",
+                     (sid, uid, c.token_hash(access), c.now+300, expires, c.now, int(mfa), int(admin)))
+        c.audit("login", uid, "mfa" if mfa else "password")
+    c.db.execute("INSERT INTO refresh(digest,sid) VALUES(?,?)", (c.token_hash(refresh), sid))
+    response = JSONResponse({"ok": True})
+    for name, value, ttl in [(ACCESS, access, min(expires-c.now, 300)), (REFRESH, refresh, expires-c.now)]:
+        response.set_cookie(name, value, max_age=ttl, path="/", secure=True, httponly=True, samesite="strict")
+    return response
+
+
+def refresh(c, data):
+    session = c.session(refresh=True)
+    return issue_session(c, session["uid"], session["mfa"], session)
+
+
+def logout(c, data):
+    session = c.session()
+    uid = session["uid"]
+    if data.get("everywhere") is True:
+        c.revoke_user(uid)
+        c.db.execute("UPDATE licenses SET paused=1 WHERE uid=?", (uid,))
+        c.audit("sessions_revoked", uid)
+    else:
+        c.db.execute("DELETE FROM sessions WHERE sid=?", (session["sid"],))
+    response = JSONResponse({"ok": True})
+    for name in (ACCESS, REFRESH):
+        response.delete_cookie(name, secure=True, httponly=True, samesite="strict")
+    return response
+
+
+def credentials(c, uid):
+    return [AttestedCredentialData(r[0]) for r in c.db.execute(
+        "SELECT credential FROM passkeys WHERE uid=?", (uid,))]
+
+
+def login(c, data):
+    index = c.keys.digest("email", email(data))
+    password = field(data, "password", r"[^\x00-\x1f]{1,256}")
+    c.limit("login", index, 10, 300)
+    user = c.one("SELECT * FROM users WHERE email_hash=?", index)
+    valid = verify_password(password, user["password"] if user else c.service.dummy)
+    if not valid or not user:
+        c.audit("login_denied", index)
+        raise Denied(403, "Invalid credentials")
+    uid = user["uid"]
+    keys = credentials(c, uid)
+    if not keys and not user["totp"]:
+        return issue_session(c, uid, False)
+    options, state = None, {}
+    if keys:
+        request, state = c.service.fido.authenticate_begin(credentials=keys, user_verification=UV)
+        options = dict(request)["publicKey"]
+    return {"ticket": c.ticket("login", uid, state, 120), "totp": bool(user["totp"]), "options": options}
+
+
+def mfa(c, data):
+    uid, state = c.consume("login", field(data, "ticket"))
+    c.limit("mfa", uid, 6, 300)
+    user = c.one("SELECT * FROM users WHERE uid=?", uid)
+    if "credential" in data and state:
+        try:
+            response = AuthenticationResponse.from_dict(data["credential"])
+            handle = response.response.user_handle
+            require(handle is None or handle == decode(uid))
+            key = c.service.fido.authenticate_complete(state, credentials(c, uid), response)
+            count = response.response.authenticator_data.counter
+        except (ValueError, KeyError, TypeError, IndexError, AttributeError, InvalidSignature):
+            c.audit("passkey_denied", uid, alert=True)
+            raise Denied()
+        previous = c.one("SELECT counter FROM passkeys WHERE id=?", key.credential_id)[0]
+        if (previous or count) and count <= previous:
+            c.audit("passkey_counter_anomaly", uid, alert=True)
+            raise Denied()
+        c.db.execute("UPDATE passkeys SET counter=? WHERE id=?", (count, key.credential_id))
+    else:
+        require(user["totp"])
+        step = check_totp(c.keys.open("totp:"+uid, user["totp"]), field(data, "code", r"[0-9]{6}"),
+                          c.now, user["last_step"])
+        if step is None:
+            c.audit("totp_denied", uid, alert=True)
+            raise Denied(403, "Incorrect or already used code")
+        c.db.execute("UPDATE users SET last_step=? WHERE uid=?", (step, uid))
+    return issue_session(c, uid, True)
+
+
+def enroll(c, data):
+    session = c.session()
+    uid = session["uid"]
+    c.limit("enroll", uid, 6, 300)
+    user = c.one("SELECT * FROM users WHERE uid=?", uid)
+    require(verify_password(field(data, "password", r"[^\x00-\x1f]{1,256}"), user["password"]))
+    kind = field(data, "kind", "totp|passkey")
+    keys = credentials(c, uid)
+    require(session["mfa"] or (not user["totp"] and not keys))
+    if kind == "totp":
+        require(not user["totp"])
+        secret = base64.b32encode(secrets.token_bytes(32)).decode().rstrip("=")
+        result = {"secret": secret}
+        state = secret
+    else:
+        require(len(keys) < 10)
+        address = c.keys.open("email:"+uid, user["email"]).decode()
+        options, state = c.service.fido.register_begin(
+            PublicKeyCredentialUserEntity(id=decode(uid), name=address, display_name=address),
+            credentials=keys, user_verification=UV, resident_key_requirement=ResidentKeyRequirement.PREFERRED)
+        result = {"options": dict(options)["publicKey"]}
+    result["ticket"] = c.ticket("enroll-"+kind, uid, [session["sid"], state], 180)
+    return result
+
+
+def confirm(c, data):
+    session = c.session()
+    uid = session["uid"]
+    kind = field(data, "kind", "totp|passkey")
+    _, (sid, state) = c.consume("enroll-"+kind, field(data, "ticket"), uid)
+    require(sid == session["sid"])
+    if kind == "totp":
+        secret = base64.b32decode(state + "=" * (-len(state) % 8))
+        step = check_totp(secret, field(data, "code", "[0-9]{6}"), c.now)
+        require(step is not None, 403, "Invalid authenticator code")
+        c.db.execute("UPDATE users SET totp=?,last_step=? WHERE uid=?",
+                     (c.keys.seal("totp:"+uid, secret), step, uid))
+    else:
+        try:
+            reg = c.service.fido.register_complete(state, data["credential"])
+            key = reg.credential_data
+            require(len(key.credential_id) <= 1023)
+        except (ValueError, KeyError, TypeError, IndexError, AttributeError, InvalidSignature):
+            raise Denied()
+        require(not c.one("SELECT 1 FROM passkeys WHERE id=?", key.credential_id))
+        c.db.execute("INSERT INTO passkeys VALUES(?,?,?,?)",
+                     (key.credential_id, uid, bytes(key), reg.counter))
+    c.revoke_user(uid)
+    c.audit("factor_added", uid, kind, alert=True)
+    return {"ok": True}
+
+
+def me(c, data):
+    session = c.session()
+    uid = session["uid"]
+    user = c.one("SELECT * FROM users WHERE uid=?", uid)
+    licenses = c.db.execute("""SELECT lid,days,expires,revoked,device IS NOT NULL AS paired,paused,reset_after
+                               FROM licenses WHERE uid=?""", (uid,))
+    return {"uid": uid, "email": c.keys.open("email:"+uid, user["email"]).decode(),
+            "totp": bool(user["totp"]), "passkeys": len(credentials(c, uid)),
+            "admin": uid == c.config.admin and bool(session["mfa"]),
+            "licenses": [dict(row) for row in licenses]}

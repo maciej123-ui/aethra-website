@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Account · Aethra Client</title>
+  <link rel="icon" href="/mark.svg">
+  <link rel="stylesheet" href="/account.css">
+  <script defer src="/account.js"></script>
+</head>
+<body>
+  <header>
+    <a class="brand" href="/"><img src="/mark.svg" width="36" height="36" alt="">Aethra</a>
+    <a id="back" href="/">Back to site ↗</a>
+    <button id="leave" class="quiet" hidden>Sign out</button>
+  </header>
+  <main>
+    <div id="auth" class="panel">
+      <h1 id="heading">Sign in</h1>
+      <form method="post" id="login">
+        <label>Email<input type="email" name="email" required autocomplete="username"></label>
+        <label>Password<input type="password" name="password" required autocomplete="current-password"></label>
+        <button>Sign in</button>
+        <div class="row"><button type="button" class="link" id="register">Create account</button>
+          <button type="button" class="link" id="recover">Forgot password?</button></div>
+      </form>
+      <form method="post" id="send" hidden>
+        <label>Email<input type="email" name="email" autocomplete="email" required></label>
+        <button>Send verification code</button>
+      </form>
+      <form method="post" id="password" hidden>
+        <p>Check your inbox. If eligible, you’ll receive a code that expires in 15 minutes.</p>
+        <label>Email code<input name="code" required autocomplete="one-time-code"></label>
+        <label>New password<input type="password" name="password" required minlength="12" maxlength="256" placeholder="12 characters or more" autocomplete="new-password"></label>
+        <button>Save password</button>
+      </form>
+      <form method="post" id="mfa" hidden>
+        <button id="useKey" type="button">Use a passkey</button>
+        <div id="useCode">
+          <label>Authenticator code<input name="code" required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"></label>
+          <button>Verify code</button>
+        </div>
+      </form>
+      <button id="cancel" class="link" hidden>Back to sign in</button>
+    </div>
+    <section id="dashboard" hidden>
+      <h1>Your account</h1>
+      <p id="address"></p>
+      <div class="columns">
+        <div class="panel">
+          <h2>Licenses</h2>
+          <div id="licenses"></div>
+          <form method="post" id="redeem">
+            <label>License key<input name="key" autocomplete="off" spellcheck="false" required></label>
+            <button>Redeem key</button>
+          </form>
+        </div>
+        <div class="panel">
+          <h2>Security</h2>
+          <p id="factors"></p>
+          <form method="post" id="enroll">
+            <label>Confirm password<input type="password" name="password" required autocomplete="current-password"></label>
+            <button value="passkey">Add passkey</button>
+            <button value="totp" class="quiet" id="addTotp">Set up authenticator</button>
+          </form>
+          <form method="post" id="confirm" hidden>
+            <p>Add this setup key to your authenticator app.</p>
+            <code id="secret"></code>
+            <label>Authenticator code<input name="code" required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"></label>
+            <button>Enable authenticator</button>
+          </form>
+          <button class="link" id="everywhere">Sign out everywhere and pause devices</button>
+        </div>
+      </div>
+      <details class="panel" id="admin" hidden>
+        <summary>Manage licenses</summary>
+        <div class="columns">
+          <form method="post" id="issue">
+            <label>Plan<select name="days"><option value="30">30 days</option><option value="90">90 days</option><option value="0">Lifetime</option></select></label>
+            <button>Issue license</button>
+          </form>
+          <form method="post" id="revoke">
+            <label>License ID<input required name="lid" autocomplete="off"></label>
+            <button class="quiet">Revoke license</button>
+          </form>
+        </div>
+      </details>
+    </section>
+    <p role="status" id="status"></p>
+  </main>
+  <dialog>
+    <h2 id="resultTitle"></h2>
+    <p id="resultHint"></p>
+    <code id="result"></code>
+    <form method="dialog"><button>Done</button></form>
+  </dialog>
+</body>
+</html>
