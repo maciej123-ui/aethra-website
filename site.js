@@ -1,0 +1,169 @@
+const $=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)]
+// Hosted checkout URLs, ordered by 1 month, 3 months and lifetime.
+const checkout={USD:['','',''],RUB:['','','']}
+let ru=false,currency='USD'
+const tr=(en,other)=>ru?other:en
+const faq=[
+['What is Aethra Client?','Aethra is a Fabric client for Minecraft Java Edition that lets you customize the HUD, visuals and camera.','Что такое Aethra Client?','Это клиент на Fabric для Minecraft Java Edition с настройками интерфейса, графики и камеры.'],
+['What are the system requirements for Aethra Client?','The current build targets Minecraft Java Edition 1.21.11, Fabric Loader 0.19.3 and Fabric API 0.141.6. Bedrock Edition is unsupported.','Каковы системные требования Aethra Client?','Текущая сборка рассчитана на Minecraft Java Edition 1.21.11, Fabric Loader 0.19.3 и Fabric API 0.141.6. Bedrock Edition не поддерживается.'],
+['How can I use Aethra Client?','Start with a compatible Fabric profile. The client download and installation guide are not available in this preview. Check server rules before playing online.','Как начать пользоваться Aethra Client?','Подготовьте совместимый профиль Fabric. В этой версии сайта загрузка клиента и инструкция пока недоступны. Перед игрой проверьте правила сервера.'],
+['What features does Aethra Client offer?','Adjust fog and time of day with Ambience, look around with FreeLook or reposition held items with ViewModel.','Какие функции есть в Aethra Client?','Настраивайте туман и время суток в Ambience, осматривайтесь с FreeLook и меняйте положение предметов через ViewModel.'],
+['Is my data safe when using Aethra Client?','This preview asks for no account credentials or payment details. The website privacy notice covers this page only. Review the client’s own data practices before installing it.','В безопасности ли мои данные при использовании Aethra Client?','Эта версия сайта не запрашивает пароли или платёжные данные. Политика сайта касается только этой страницы. Перед установкой изучите правила обработки данных самого клиента.'],
+['Where can I learn more about Aethra Client?','Check the Community section at the bottom of the page for Discord and Telegram invites when they become available.','Где узнать больше об Aethra Client?','В разделе «Сообщество» внизу страницы появятся ссылки на Discord и Telegram.']]
+function questions(){
+ const existing=all('.questions > div')
+ if(existing.length){
+  existing.forEach((row,i)=>{
+   row.querySelector('button').firstChild.nodeValue=faq[i][ru?2:0]
+   row.querySelector('p').textContent=faq[i][ru?3:1]
+  })
+  return
+ }
+ for(const item of faq){
+ const el=document.createElement('div')
+ el.innerHTML='<button aria-expanded="false">'+item[ru?2:0]+'<i aria-hidden="true">+</i></button><div inert><p>'+item[ru?3:1]+'</p></div>'
+ const btn=el.firstChild
+ btn.onclick=()=>{const open=btn.ariaExpanded==='true';btn.ariaExpanded=String(!open);el.lastChild.inert=open}
+ $('.questions').append(el)
+ }
+}
+function modal(title,message,body=''){
+ $('#content').innerHTML='<h2 id="modal-title">'+title+'</h2>'+body+'<p>'+message+'</p>'
+ $('.close').ariaLabel=tr('Close','Закрыть')
+ $('dialog').showModal()
+}
+function plans(){
+ const names=tr(['1 Month','3 Months','Lifetime'],['1 месяц','3 месяца','Навсегда'])
+ const terms=tr(['30 days','90 days','One-time purchase'],['30 дней','90 дней','Разовая покупка'])
+ const icons=['M4 5h16v16H4zM4 10h16M8 3v4m8-4v4','M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5','M2 6l5 5 5-8 5 8 5-5-3 12H5zM6 21h12']
+ all('.currency button').forEach(b=>b.ariaPressed=String(b.textContent===currency))
+ names.forEach((name,i)=>{
+ const amount=currency==='USD'?'$'+[9.99,19.99,29.99][i]:[899,1799,2699][i]+' ₽'
+ const card=all('article')[i]||document.createElement('article')
+ card.innerHTML='<svg viewBox="0 0 24 24"><path d="'+icons[i]+'"/></svg><b>'+name+'</b><strong>'+amount+'</strong><small>'+terms[i]+'</small><ul><li>'+tr('Full client access','Полный доступ')+'</li><li>'+tr('All visual modules','Все визуальные модули')+'</li><li>'+tr('Client updates','Обновления клиента')+'</li></ul><button class="btn '+(i===1?'primary':'')+'">'+tr('Buy Now','Купить')+' →</button>'
+ card.querySelector('button').onclick=()=>{
+ const link=checkout[currency][i]
+ if(link){location.assign(link);return}
+ const box=$('dialog')
+ box.classList.add('order')
+ box.addEventListener('close',()=>box.classList.remove('order'),{once:true})
+ $('#content').innerHTML=`
+ <div class="tag">${tr('Checkout','Оформление')}</div>
+ <h2 id="modal-title">${tr('Order summary','Ваш заказ')}</h2>
+ <div class="product"><i class="logo"></i><div><b>Aethra Client</b><small>Minecraft Java · 1.21.11</small></div></div>
+ <div class="line"><span>${tr('Plan','Тариф')}</span><b>${name}</b></div>
+ <div class="line"><span>${i===2?tr('Billing','Оплата'):tr('Access','Доступ')}</span><b>${terms[i]}</b></div>
+ <div class="total">${tr('Total','Итого')}<b><small>${currency}</small> ${amount}</b></div>
+ <div class="notice"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 11v5m0-9v.1"/></svg>${tr('Preview only. Payments are disabled and no order will be placed.','Предпросмотр. Оплата отключена, заказ не будет оформлен.')}</div>
+ <form method="dialog"><button class="btn primary">${tr('Back to plans','Вернуться к тарифам')}</button></form>`
+ $('.close').ariaLabel=tr('Close','Закрыть')
+ box.showModal()
+ }
+ if(!card.parentNode)$('.plans').append(card)
+ })
+}
+all('.currency button').forEach(b=>b.onclick=()=>{currency=b.textContent;plans()})
+$('a[href="#privacy"]').onclick=e=>{
+ e.preventDefault();modal(e.target.textContent,tr('The language is saved for this tab. The currency resets on reload. This preview uses no analytics or payment forms. The host may log IP addresses and file requests. This notice covers only the website preview.','Язык сохраняется в текущей вкладке. Валюта сбрасывается при перезагрузке. Сайт не использует аналитику или формы оплаты. Хостинг может регистрировать IP-адреса и запросы файлов. Политика относится только к предварительной версии сайта.'))
+}
+$('a[href="#terms"]').onclick=e=>{
+ e.preventDefault();modal(e.target.textContent,tr('Prices and plans are illustrative. This preview accepts no payments and grants no client license. Follow Minecraft’s terms and each server’s rules on modifications.','Цены и тарифы приведены для примера. Предварительная версия не принимает оплату и не предоставляет лицензию. Соблюдайте условия Minecraft и правила серверов.'))
+}
+const trigger=$('.language .btn')
+function menu(open){
+ trigger.ariaExpanded=String(open)
+ $('#languages').inert=!open
+}
+trigger.onclick=()=>menu($('#languages').inert)
+document.addEventListener('click',e=>{if(!e.target.closest('.language'))menu(false)})
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#languages').inert){menu(false);trigger.focus()}})
+$('.language').onfocusout=e=>{if(!e.currentTarget.contains(e.relatedTarget))menu(false)}
+const originals=all('[data-ru]').map(el=>[el,el.innerHTML])
+function language(lang){
+ const top=scrollY
+ const bottom=top+innerHeight>=document.documentElement.scrollHeight-1
+ const anchor=all('#home,#pricing,article,#faq,.questions > div,footer')
+  .filter(el=>el.getBoundingClientRect().top<innerHeight*.42).at(-1)
+ const before=anchor?.getBoundingClientRect().top
+ ru=lang==='ru'
+ document.documentElement.lang=lang
+ $('.language span').textContent=tr('English','Русский')
+ all('#languages button').forEach(el=>el.ariaPressed=String(el.lang===lang))
+ originals.forEach(([el,en])=>el.innerHTML=tr(en,el.dataset.ru))
+ questions();plans();menu(false)
+ try{sessionStorage.setItem('lang',lang)}catch{}
+ const shift=anchor?anchor.getBoundingClientRect().top-before:0
+ scrollTo({top:bottom?document.documentElement.scrollHeight:top+shift,behavior:'instant'})
+ resize()
+}
+all('#languages button').forEach(b=>b.onclick=()=>{trigger.focus({preventScroll:true});language(b.lang)})
+const links=all('nav a')
+function track(){
+ const active=scrollY+innerHeight>=document.documentElement.scrollHeight-2?links.at(-1):links.filter(a=>$(a.hash).getBoundingClientRect().top<=innerHeight*.38).at(-1)||links[0]
+ links.forEach(a=>a===active?a.setAttribute('aria-current','location'):a.removeAttribute('aria-current'))
+ $('nav i').style.transform='translateX('+active.offsetLeft+'px)'
+ $('nav i').style.width=active.offsetWidth+'px'
+ $('header').classList.toggle('scrolled',scrollY>20)
+ canvas.style.opacity=Math.max(0,1-scrollY/innerHeight)
+}
+const canvas=$('canvas'),ctx=canvas.getContext('2d')
+let w,h,mx=0,my=0,x=0,y=0,last=0
+const motion=matchMedia('(prefers-reduced-motion: reduce)')
+const stars=Array.from({length:350},()=>[Math.random(),Math.random(),Math.random()])
+let heroCenter
+function resize(){
+ heroCenter=$("#home").offsetHeight*.48+$("header").offsetHeight; track()
+ w=innerWidth;h=innerHeight
+ const d=Math.min(devicePixelRatio,1.6)
+ canvas.width=w*d;canvas.height=h*d;ctx.setTransform(d,0,0,d,0,0)
+ paint(performance.now())
+}
+function paint(ms){
+ const t=motion.matches?0:ms*.001
+ x+=((motion.matches?0:mx)-x)*.055
+ y+=((motion.matches?0:my)-y)*.055
+ ctx.clearRect(0,0,w,h)
+ ctx.fillStyle='#9ddaff'
+ for(const [a,b,k] of stars){
+  ctx.globalAlpha=.13+.63*(.5+.5*Math.sin(t*1.7+a*70))
+  ctx.fillRect(a*w+x*k*32,((b*h-t*9*k)%h+h)%h+y*k*25,1.9*k+.45,1.9*k+.45)
+ }
+ const base=heroCenter-scrollY*.64
+ const height=Math.min(740,h*.79)
+ ctx.globalAlpha=1*Math.max(0,1-scrollY/h*1.8)
+ const fade=ctx.createLinearGradient(0,base-height*.4,0,base+height*.48)
+ fade.addColorStop(0,'#2fdcff');fade.addColorStop(.58,'#147bff');fade.addColorStop(1,'#334dff00')
+ ctx.strokeStyle=fade
+ const alpha=ctx.globalAlpha
+ for(let j=0;j<54;j++){
+  const v=j/54
+  ctx.beginPath()
+  for(let i=0;i<=150;i++){
+   const u=i/75-1,a=Math.abs(u)*(w<650?.69:1),phase=t*.84+v*4
+   const z=.31-.44*a*a+.13*a*Math.sin(u*8+phase)+.055*a*Math.cos(u*14-phase)+.16*v+.033*Math.sin(u*7-t+v*3)
+   ctx.lineTo(i*w/150,base+height*z+y*30+x*35*u)
+  }
+  ctx.globalAlpha=alpha*(.12+.48*Math.pow(1-v,9)+.15*Math.pow(.5+.5*Math.sin(v*13-t*2),5))
+  ctx.lineWidth=j===0?1.8:.85;ctx.stroke()
+ }
+ ctx.globalAlpha=1
+}
+function animate(ms){
+ if(!motion.matches && scrollY<h){paint(ms);last=ms}
+ requestAnimationFrame(animate)
+}
+window.onpointermove=e=>{mx=e.clientX/w-.5;my=e.clientY/h-.5}
+let initial='en'
+try{initial=sessionStorage.getItem('lang')||'en'}catch{}
+language(initial)
+document.fonts.ready.then(resize)
+window.onresize=resize
+window.onscroll=track
+motion.onchange=resize
+requestAnimationFrame(animate)
+const observer=new IntersectionObserver(entries=>entries.forEach(({target,isIntersecting})=>{
+ if(isIntersecting){target.classList.add('in');observer.unobserve(target)}
+}),{rootMargin:'0px 0px -3% 0px'})
+all('article,.questions>div,#pricing h2,#faq h2').forEach((el,i)=>{
+ el.classList.add('reveal');el.style.setProperty('--delay',(i%3)*65+'ms');observer.observe(el)
+})
