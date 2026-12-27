@@ -2,7 +2,16 @@
 
 Use the repository root and the **Other** preset. Vercel serves the static site at `/`, the dashboard at `/account`, and the Starlette application through `api/gateway.py`. The build copies only the website and account assets into `public/`. Checkout stays disabled. You can issue keys manually after you enable admin MFA.
 
-## 1. Prepare a PostgreSQL database
+## 1. Choose one database
+
+### Turso (libSQL)
+
+1. Use a dedicated empty libSQL database. In the Turso SQL console run [schema.sql](../server/schema.sql) starting at the first CREATE TABLE, skipping the local journal_mode line. Include both audit triggers. Verify nine tables and two triggers. Existing data from other databases is not imported.
+2. Generate a database-specific read/write token in Turso. Keep it private. Set TURSO_DATABASE_URL to the full libsql:// hostname and TURSO_AUTH_TOKEN as a sensitive server-side variable. Leave DATABASE_URL unset. Use independent credentials and a separate database for previews.
+3. Deploy the branch containing this change. Place the function near the primary database. The adapter requires TLS 1.3 and uses [HTTP pipelines](https://docs.turso.tech/sdk/http/reference) with a single transaction per request. Keep latency low to avoid transaction timeouts. Test registration, sign-in and refresh on staging. Use both Turso variables instead of DATABASE_URL for the audit command below.
+4. Database tokens may allow schema changes. Keep audit checkpoints outside Turso. Revoke compromised tokens and redeploy after rotating credentials.
+
+### PostgreSQL
 
 Create a dedicated database in Neon. Use the same region as the Vercel function where possible. Keep production and preview databases separate.
 
@@ -27,7 +36,8 @@ From a private terminal in the checkout, run `python3 deploy/keys.py` (Windows: 
 | Variable | Value |
 | --- | --- |
 | `SITE_ORIGIN` | Exact public HTTPS origin, for example `https://aethra.example`, with no path or trailing slash |
-| `DATABASE_URL` | Restricted pooled PostgreSQL URL from step 1 |
+| `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | Turso only, both required |
+| `DATABASE_URL` | PostgreSQL only. Restricted pooled PostgreSQL URL from step 1 |
 | `MASTER_KEY`, `FIELD_KEY`, `SIGNING_SEED` | Three separate unpadded base64url values, 32 random bytes each |
 | `RESEND_API_KEY`, `MAIL_FROM` | Sending-only key and verified sender |
 | `ADMIN_UID` | Leave unset for the first registration |

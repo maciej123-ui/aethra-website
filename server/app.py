@@ -76,7 +76,7 @@ def dispatch(service, ip, cookies, action, data):
                 if action == accounts.send_code:
                     c.limit("mail-ip", ip, 12, 900)
                 # All reads enforce expiration independently of garbage collection.
-                if not service.postgres or secrets.randbelow(64) == 0:
+                if not service.remote or secrets.randbelow(64) == 0:
                     c.cleanup()
                 result = action(c, data)
                 response = result if isinstance(result, Response) else JSONResponse(result)

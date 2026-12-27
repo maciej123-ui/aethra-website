@@ -12,6 +12,7 @@ from fido2.server import Fido2Server, reject_cross_origin
 from fido2.webauthn import PublicKeyCredentialRpEntity
 
 from .postgres import Postgres
+from .turso import Turso
 from .security import Keys, audit_tag, password_hash, random_id, verify_audit
 
 ROOT = Path(__file__).resolve().parent
@@ -48,7 +49,7 @@ def email(data):
 
 @dataclass(frozen=True)
 class Settings:
-    database: Path | Postgres
+    database: Path | Postgres | Turso
     origin: str
     keys: Keys
     minimum: int
@@ -76,7 +77,8 @@ class Service:
             verify_top_origin=reject_cross_origin, timeout=120000,
         )
         self.postgres = isinstance(settings.database, Postgres)
-        if self.postgres:
+        self.remote = isinstance(settings.database, (Postgres, Turso))
+        if self.remote:
             # Provision separately. The runtime role has no DDL privileges.
             return
         with closing(self.connect()) as db:
@@ -84,7 +86,7 @@ class Service:
             verify_audit(db, self.keys)
 
     def connect(self):
-        if self.postgres:
+        if self.remote:
             return self.config.database.connect()
         db = sqlite3.connect(self.config.database, timeout=5)
         db.row_factory = sqlite3.Row
@@ -95,7 +97,7 @@ class Service:
     def transaction(self, cookies):
         # PostgreSQL uses SERIALIZABLE with bounded retries in dispatch.
         with closing(self.connect()) as db, db:
-            if not self.postgres:
+            if not self.remote:
                 db.execute("BEGIN IMMEDIATE")
             ctx = Context(self, db, int(self.clock()), cookies)
             try:
