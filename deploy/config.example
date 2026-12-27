@@ -1,0 +1,13 @@
+SITE_ORIGIN=https://client.example.org
+DB_PATH=/var/lib/aethra/service.sqlite
+RELEASE_DIR=/srv/aethra/releases/current
+TLS_CERT=/etc/aethra/fullchain.pem
+BIND=127.0.0.1
+PORT=8443
+MIN_BUILD=1
+MAX_SESSIONS=1
+RESET_SECONDS=86400
+SMTP_HOST=smtp.example.org
+SMTP_USER=accounts@example.org
+MAIL_FROM=accounts@example.org
+ADMIN_UID=

@@ -1,0 +1,173 @@
+"""One HTTPS origin for the existing preview, account page and client API."""
+import json
+import logging
+import os
+import smtplib
+import ssl
+from email.message import EmailMessage
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import uvicorn
+from starlette.applications import Starlette
+from starlette.background import BackgroundTask
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from starlette.routing import Route
+
+from . import accounts, licenses
+from .core import LOG, ROOT, Denied, Service, Settings, require
+from .security import Keys, decode
+
+WEB = {
+    "send-code": accounts.send_code, "password": accounts.set_password,
+    "login": accounts.login, "mfa": accounts.mfa, "refresh": accounts.refresh,
+    "logout": accounts.logout, "me": accounts.me, "enroll": accounts.enroll,
+    "confirm": accounts.confirm, "redeem": licenses.redeem, "pair": licenses.pair,
+    "reset": licenses.reset, "issue": licenses.issue, "revoke": licenses.revoke,
+}
+CLIENT = {"challenge": licenses.challenge, "lease": licenses.lease, "premium": licenses.premium}
+ASSETS = {"site.js", "effects.css", "mark.svg", "uk.svg", "inter.ttf", "account.js", "account.css"}
+HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
+                               "img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; "
+                               "frame-ancestors 'none'; form-action 'self'; object-src 'none'",
+    "Strict-Transport-Security": "max-age=31536000",
+    "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer", "Cross-Origin-Resource-Policy": "same-origin",
+    "Cache-Control": "no-store",
+}
+
+
+def secret(name):
+    directory = os.environ.get("CREDENTIALS_DIRECTORY")
+    if directory:
+        return (Path(directory) / name).read_text().rstrip("\r\n")
+    return os.environ[name]
+
+
+def send_mail(address, kind, code):
+    try:
+        msg = EmailMessage()
+        msg["From"], msg["To"] = os.environ["MAIL_FROM"], address
+        action = "verify your email" if kind == "register" else "reset your password"
+        msg["Subject"] = "Aethra account verification"
+        msg.set_content(f"Use this code to {action} within 15 minutes.\n\n{code}\n\n"
+                        "Do not share this code. Ignore this email if you did not request it.")
+        context = ssl.create_default_context()
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        with smtplib.SMTP_SSL(os.environ["SMTP_HOST"], 465, context=context, timeout=10) as smtp:
+            smtp.login(os.environ["SMTP_USER"], secret("SMTP_PASSWORD"))
+            smtp.send_message(msg)
+    except Exception:
+        LOG.error('{"event":"mail_failed","alert":true}')
+
+
+def dispatch(service, ip, cookies, action, data):
+    with service.transaction(cookies) as c:
+        c.limit("api", ip, 120, 60)
+        if action in (accounts.login, accounts.set_password, accounts.enroll):
+            c.limit("password", ip, 20, 300)
+        if action == accounts.send_code:
+            c.limit("mail-ip", ip, 12, 900)
+        c.cleanup()
+        result = action(c, data)
+        response = result if isinstance(result, Response) else JSONResponse(result)
+        if c.mail:
+            response.background = BackgroundTask(service.mailer, *c.mail)
+        return response
+
+
+def create_app(settings, mailer=send_mail, **kwargs):
+    service = Service(settings, mailer, **kwargs)
+    host = urlsplit(settings.origin).netloc
+
+    async def api(request):
+        namespace, name = request.path_params["namespace"], request.path_params["name"]
+        web = namespace == "account"
+        action = (WEB if web else CLIENT if namespace == "client" else {}).get(name)
+        require(action, 404)
+        origin = request.headers.getlist("origin")
+        require(origin == [settings.origin] if web else not origin)
+        if web:
+            require(request.headers.get("x-aethra") == "1"
+                    and request.headers.get("sec-fetch-site", "same-origin") == "same-origin")
+        require(request.headers.get("content-type", "").split(";")[0].strip().lower() == "application/json", 415)
+        body = bytearray()
+        async for part in request.stream():
+            require(len(body)+len(part) <= 32768, 413)
+            body.extend(part)
+        try:
+            data = json.loads(body)
+        except (ValueError, RecursionError):
+            raise Denied(400, "Invalid JSON")
+        require(isinstance(data, dict), 400)
+        ip = request.client.host if request.client else "unknown"
+        return await run_in_threadpool(dispatch, service, ip, request.cookies if web else {}, action, data)
+
+    def page(request):
+        name = request.path_params.get("name", "")
+        if name in ("", "index.html"):
+            html = (ROOT.parent / "index.html").read_text()
+            return HTMLResponse(html.replace('<div><b data-ru="Навигация">Explore</b>',
+                                '<div><b data-ru="Навигация">Explore</b>'
+                                '<a href="/account" data-ru="Аккаунт">Account</a>'))
+        if name == "account":
+            return FileResponse(ROOT / "account.html")
+        if name in ASSETS:
+            folder = ROOT if name.startswith("account.") else ROOT.parent
+            return FileResponse(folder / name)
+        if name in ("manifest", "client.jar") and settings.releases:
+            path = settings.releases / name
+            if path.is_file():
+                return FileResponse(path, media_type="application/octet-stream")
+        return Response(status_code=404)
+
+    app = Starlette(routes=[Route("/api/{namespace}/{name}", api, methods=["POST"]),
+                            Route("/", page), Route("/{name}", page)])
+    app.state.service = service
+
+    async def secure(request, call_next):
+        try:
+            require(request.url.scheme == "https" and request.headers.getlist("host") == [host], 400)
+            response = await call_next(request)
+        except Denied as exc:
+            response = JSONResponse({"error": exc.message}, status_code=exc.status)
+        except Exception as exc:
+            LOG.error('{"event":"server_failure","alert":true,"type":"%s"}', type(exc).__name__)
+            response = JSONResponse({"error": "Service unavailable"}, status_code=503)
+        response.headers.update(HEADERS)
+        return response
+
+    app.add_middleware(BaseHTTPMiddleware, dispatch=secure)
+    return app
+
+
+def main():
+    os.umask(0o077)
+    logging.basicConfig(level=logging.WARNING, format="%(message)s")
+    LOG.setLevel(logging.INFO)
+    env = os.environ
+    if not secret("SMTP_PASSWORD"):
+        raise ValueError("SMTP_PASSWORD must be set")
+    for name in ("SMTP_HOST", "SMTP_USER", "MAIL_FROM"):
+        if not env.get(name):
+            raise ValueError(f"{name} must be set")
+    settings = Settings(
+        Path(env["DB_PATH"]), env["SITE_ORIGIN"],
+        Keys(decode(secret("MASTER_KEY"), 32), decode(secret("SIGNING_SEED"), 32), decode(secret("FIELD_KEY"), 32)),
+        int(env["MIN_BUILD"]), admin=env.get("ADMIN_UID", ""),
+        max_sessions=int(env.get("MAX_SESSIONS", "1")), cooldown=int(env.get("RESET_SECONDS", "86400")),
+        releases=Path(env["RELEASE_DIR"]) if env.get("RELEASE_DIR") else None)
+    config = uvicorn.Config(create_app(settings), host=env.get("BIND", "127.0.0.1"),
+                            port=int(env.get("PORT", "8443")), proxy_headers=False, access_log=False,
+                            ssl_certfile=env["TLS_CERT"], ssl_keyfile=env["TLS_KEY"],
+                            limit_concurrency=64, timeout_keep_alive=5)
+    config.load()
+    config.ssl.minimum_version = ssl.TLSVersion.TLSv1_3
+    uvicorn.Server(config).run()
+
+
+if __name__ == "__main__":
+    main()

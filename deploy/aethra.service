@@ -1,0 +1,38 @@
+[Unit]
+Description=Aethra licensing service
+After=network-online.target
+RequiresMountsFor=/var/lib/aethra
+
+[Service]
+Type=simple
+User=aethra
+Group=aethra
+WorkingDirectory=/opt/aethra
+ExecStart=/opt/aethra/.venv/bin/python -B -m server.app
+EnvironmentFile=/etc/aethra/config
+LoadCredentialEncrypted=MASTER_KEY:/etc/credstore.encrypted/aethra-master
+LoadCredentialEncrypted=FIELD_KEY:/etc/credstore.encrypted/aethra-fields
+LoadCredentialEncrypted=SIGNING_SEED:/etc/credstore.encrypted/aethra-signer
+LoadCredentialEncrypted=SMTP_PASSWORD:/etc/credstore.encrypted/aethra-smtp
+LoadCredentialEncrypted=tls.key:/etc/credstore.encrypted/aethra-tls
+Environment=TLS_KEY=%d/tls.key
+StateDirectory=aethra
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
