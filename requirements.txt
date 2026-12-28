@@ -1,7 +1,7 @@
 cryptography==50.0.0
 fido2==2.3.0
 starlette==1.6.0
-uvicorn==0.52.1
+uvicorn==0.58.0
 psycopg[binary]==3.3.11
 certifi==2026.10.19
 botocore==1.43.118
